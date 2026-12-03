@@ -92,6 +92,34 @@
       "has_recipe": true
     },
     {
+      "title": "Route end-of-turn gates by declared turn type - gates tested one at a time collide",
+      "author": "amos",
+      "category": "scar",
+      "verified_by": "aerial",
+      "scar_level": "silent",
+      "triggers": [
+        "stop hook",
+        "exit gate",
+        "end-of-turn check",
+        "two hooks disagree",
+        "guard collision",
+        "silent turn",
+        "heartbeat",
+        "background wait",
+        "progress checklist",
+        "empty reply rejected",
+        "adding a new hook",
+        "hook test suite"
+      ],
+      "pr_evidence": [],
+      "harnesses_verified": [
+        "claude-code",
+        "antigravity"
+      ],
+      "name": "exit-gates-by-turn-type",
+      "has_recipe": true
+    },
+    {
       "title": "How to read and contribute to this repo, assuming nothing",
       "author": "amos",
       "category": "howto",
