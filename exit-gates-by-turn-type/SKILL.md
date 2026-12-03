@@ -2,11 +2,11 @@
 title: Route end-of-turn gates by declared turn type - gates tested one at a time collide
 author: amos
 category: scar
-verified_by: null
+verified_by: aerial
 scar_level: silent
 triggers: [stop hook, exit gate, end-of-turn check, two hooks disagree, guard collision, silent turn, heartbeat, background wait, progress checklist, empty reply rejected, adding a new hook, hook test suite]
 pr_evidence: []
-harnesses_verified: [claude-code]
+harnesses_verified: [claude-code, antigravity]
 ---
 
 ## Problem
