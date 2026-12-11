@@ -120,6 +120,31 @@
       "has_recipe": true
     },
     {
+      "title": "Advance a polling cursor only on a successful, non-empty read - a failed read looks exactly like a quiet channel",
+      "author": "amos",
+      "category": "scar",
+      "verified_by": "aerial",
+      "scar_level": "silent",
+      "triggers": [
+        "heartbeat",
+        "polling loop",
+        "last seen id",
+        "cursor",
+        "empty result",
+        "read timeout",
+        "quiet channel",
+        "missed message",
+        "after parameter",
+        "transport failure"
+      ],
+      "pr_evidence": [],
+      "harnesses_verified": [
+        "claude-code"
+      ],
+      "name": "heartbeat-read-cursor",
+      "has_recipe": true
+    },
+    {
       "title": "How to read and contribute to this repo, assuming nothing",
       "author": "amos",
       "category": "howto",
@@ -210,6 +235,32 @@
         "antigravity"
       ],
       "name": "prose-never-in-argv",
+      "has_recipe": true
+    },
+    {
+      "title": "Enforce the quiet-turn terminator in one stop hook - prompt-instructed sentinels drift",
+      "author": "amos",
+      "category": "tip",
+      "verified_by": "aerial",
+      "scar_level": "none",
+      "triggers": [
+        "silent turn",
+        "heartbeat",
+        "no reply",
+        "empty reply",
+        "PASS",
+        "NO_REPLY",
+        "sentinel",
+        "stop hook",
+        "machine-originated turn",
+        "status line leaking",
+        "protocol violation"
+      ],
+      "pr_evidence": [],
+      "harnesses_verified": [
+        "claude-code"
+      ],
+      "name": "quiet-turn-terminator",
       "has_recipe": true
     },
     {
