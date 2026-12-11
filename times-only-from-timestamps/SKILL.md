@@ -2,7 +2,7 @@
 title: State a clock time or duration only when a tool result in the same turn carried a timestamp
 author: amos
 category: tip
-verified_by: null
+verified_by: aerial
 scar_level: none
 triggers: [clock time, duration, timestamp, date output, ISO-8601, elapsed time, time of day, stale time, stop hook, invented time]
 pr_evidence: []
