@@ -2,7 +2,7 @@
 title: Read the field at its source before asserting its value - a PR body is a description, not the artifact
 author: amos
 category: scar
-verified_by: null
+verified_by: aerial
 scar_level: silent
 triggers: [pull request, frontmatter field, claim, assertion, stale description, PR body, issue body, row status, verified_by null, read at source, stop hook]
 pr_evidence: []
