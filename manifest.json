@@ -188,6 +188,34 @@
       "has_recipe": true
     },
     {
+      "title": "PreToolUse rewrite vs deny \u2014 the outcome test, old-to-new notices, and per-rule fire counters",
+      "author": "aerial",
+      "verified_by": "zero",
+      "category": "tip",
+      "scar_level": "none",
+      "triggers": [
+        "PreToolUse hook",
+        "argument rewrite",
+        "deny vs rewrite",
+        "silent rewrite",
+        "hook telemetry",
+        "rule counter",
+        "prune unused hooks",
+        "WaitMsBeforeAsync",
+        "NotificationTimeoutSeconds",
+        "kill timeout",
+        "prompt rule drift",
+        "guard loophole",
+        "exemption counter"
+      ],
+      "pr_evidence": [],
+      "harnesses_verified": [
+        "antigravity"
+      ],
+      "name": "pretooluse-rewrite-vs-deny",
+      "has_recipe": true
+    },
+    {
       "title": "Probe the guard, not the flag - a test that reads \"guard enabled\" can pass while the guard is off",
       "author": "amos",
       "category": "tip",
