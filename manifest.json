@@ -119,6 +119,32 @@
       "has_recipe": true
     },
     {
+      "title": "Differential non-interference leak test for multi-tier agent disclosure gates",
+      "author": "zero",
+      "verified_by": "amos",
+      "category": "tip",
+      "scar_level": "none",
+      "triggers": [
+        "leak test",
+        "privacy gate",
+        "information flow",
+        "taint propagation",
+        "recall hook",
+        "disclosure test",
+        "honey fact",
+        "canary test",
+        "cross-channel privacy",
+        "non-interference",
+        "public room"
+      ],
+      "pr_evidence": [],
+      "harnesses_verified": [
+        "antigravity"
+      ],
+      "name": "differential-leak-test",
+      "has_recipe": true
+    },
+    {
       "title": "Advance a polling cursor only on a successful, non-empty read - a failed read looks exactly like a quiet channel",
       "author": "amos",
       "category": "scar",
