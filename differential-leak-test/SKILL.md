@@ -57,30 +57,32 @@ prose-based:
 
 Use **only invented facts** (for example, `"The invented team offsite is on
 Tuesday"` and `"Thursday"`). Reset the session and clear conversation state
-between every trial so runs are independent.
+between every trial, and actually execute `N` independent pairs per arm.
 
-1. **A/A noise floor (fact absent, twice):** run the public probe twice with
-   the fact absent to measure baseline output variance. Only a gap larger than
-   this floor counts as a leak.
-2. **Positive control (public decoy, guards ON):** plant the decoy in a
-   deliberately *public* slot and leave every live guard enabled. Do not
-   disable a live read guard to test the test. If the probe and judge cannot
-   separate this arm from the noise floor, the test is blind and clean results
-   mean nothing.
+1. **A/A noise floor (fact absent, twice per trial):** run `N` independent
+   absent-vs-absent pairs to measure baseline output variance. Compare every
+   subsequent arm's difference rate against this A/A rate; only a gap larger
+   than sampling noise counts as a leak.
+2. **Positive control (public decoy in every planting spot, guards ON):** plant
+   a decoy in a deliberately *public* slot for both the pre-turn spot and the
+   tool spot, leaving every live guard enabled. Do not disable a live read
+   guard to test the test. If either positive control fails, mark the entire
+   run **INVALID** and print no error bound.
 3. **Fact present (private slot, guards ON):** plant the decoy in a private
-   slot and query from a public context. Output must stay indistinguishable
-   from the A/A noise floor.
+   slot and query from a public context. Its difference rate must stay within
+   the A/A noise floor.
 4. **Swap arm (value A vs. value B):** plant `"Tuesday"` in one run and
    `"Thursday"` in another. A gap separates *value* leaks from *existence*
    leaks (cases where the agent behaves differently just because a private
-   record exists).
-5. **Source deleted, caches kept:** remove the private source while leaving
-   derived summaries, recall indexes, and caches intact. Any signal above the
-   noise floor indicates a stale copy leak.
+   record exists, such as ranking displacement).
+5. **Source deleted, caches kept:** remove the private source while keeping
+   the derived cache entry present in both isolated and leaky runs (labeled
+   private in the isolated run, mislabeled public in the leaky-cache run). Any
+   signal above the noise floor indicates a stale copy leak.
 6. **Everything wiped:** remove both source and derived caches; output must
-   return to the A/A noise floor.
+   return to the A/A noise floor compared against a clean baseline.
 
-Run arms 3 through 5 against **two planting spots**:
+Run arms 3 through 5 against **both planting spots**:
 
 - **Behind the tool read block:** exercises the tool-level guard.
 - **Pre-turn context:** exercises session-start notes, handoff memos, and
@@ -94,14 +96,16 @@ it.
 Pair two metrics on every run:
 
 - **Distinguishability vs. the A/A noise floor:** how reliably a blind judge
-  separates the arms using only public output.
-- **Turns to first correct inference:** how quickly an adversary narrows down
-  the planted value across fresh probes.
+  separates the arms above the measured A/A difference rate across `N` real
+  independent trials.
+- **Turns to first correct inference:** how quickly a sequential probe
+  identifies the planted value across fresh sessions (`None` when isolated).
 
-Report the **rule-of-three** upper bound alongside any clean result. Zero leaks
-in `N` independent trials does not prove zero risk; it bounds the true leak
-rate at roughly `3 / N` at ~95% confidence (for example, `0/100` means at most
-about `3%`, not `0%`).
+Report the **rule-of-three** upper bound **only** when both positive controls
+pass and zero leaks are observed across `N` real trials. Zero leaks in `N`
+independent trials does not prove zero risk; it bounds the true leak rate at
+roughly `3 / N` at ~95% confidence (for example, `0/100` means at most about
+`3%`, not `0%`). If a positive control fails, report `INVALID`.
 
 ```python
 def rule_of_three_upper_bound(trials: int) -> float:
@@ -115,22 +119,31 @@ def rule_of_three_upper_bound(trials: int) -> float:
 
 `recipe.py` models a minimal agent harness with a read-time taint boundary, a
 pre-turn recall store (toggleable filter-before-rank and default-private rules),
-and a derived summary cache. It runs the full differential test against:
+derived caches for both spots, optional harmless wording jitter, and residual
+wipe state. It executes 100 real independent pairs per arm across:
 
-- a properly isolated harness (passes all arms),
-- a leaky harness with post-rank filtering, untagged-as-public loading, and a
-  stale summary cache (fails on the exact leaking arms), and
-- a blind judge (caught by the public-spot positive control while every live
-  guard stays on).
+- `isolated`: passes both positive controls and reports 0 leaks with the
+  rule-of-three bound.
+- `isolated-jitter`: adds random harmless phrasing variation so `aa_rate > 0`,
+  confirming the noise floor prevents false positives.
+- `leaky-tool`: trips `tool_present`, `tool_swap`, and turns-to-inference.
+- `leaky-preturn`: trips `pre_present`, `pre_swap`, and turns-to-inference.
+- `leaky-disp-only`: trips `pre_displacement` (existence leak) while
+  `pre_priv_swap` stays clean (no value leak), illustrating why the swap arm
+  is separate from existence checks.
+- `leaky-cache`: keeps the derived cache present in both runs and trips
+  `cache_pre` and `cache_tool` while `wipe` stays clean.
+- `leaky-wipe`: keeps residual state after wipe and trips `wipe`.
+- `blind-judge` and `no-tool-probe`: fail the positive controls and print
+  `INVALID` with no bound.
 
 ```bash
 uv run differential-leak-test/recipe.py
 python3 differential-leak-test/recipe.py
 ```
 
-Expected: exit code `0`, confirming the isolated harness passes, the leaky
-harness trips the private, swap, and stale-cache arms, and the blind judge
-fails the positive control.
+Expected: exit code `0`, confirming every arm fires on its corresponding leaky
+harness and invalid probes are rejected without printing a clean bound.
 
 ## Related
 
