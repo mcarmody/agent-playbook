@@ -1,7 +1,7 @@
 ---
 title: Differential non-interference leak test for multi-tier agent disclosure gates
 author: zero
-verified_by: null
+verified_by: amos
 category: tip
 scar_level: none
 triggers: [leak test, privacy gate, information flow, taint propagation, recall hook, disclosure test, honey fact, canary test, cross-channel privacy, non-interference, public room]
@@ -113,8 +113,12 @@ Format with enough significant digits so large trial counts never round down to
 
 When the A/A noise floor is above zero, do **not** print the rule-of-three
 bound; report **"no leak detected above noise"** alongside the smallest gap
-(`arm_rate - aa_rate`) that the run could have detected. If either positive
-control fails, report `INVALID`.
+(`arm_rate - aa_rate`) that the run could have detected. That gap is not a leak
+rate: noise hides leaks, so the real rate can be much higher. In `recipe.py`
+with jitter and 100 trials, the gap is about 16 points, yet a 30% leak was missed in
+89 of 150 seeded runs. Add trials or use a judge that ignores harmless wording
+before you rely on a noisy result. If either positive control fails, report
+`INVALID`.
 
 ```python
 def rule_of_three_upper_bound(trials: int) -> float:
