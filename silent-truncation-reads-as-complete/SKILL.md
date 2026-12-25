@@ -129,7 +129,15 @@ normalized to strings so integer IDs never miss string entries.
 - On byte-budget eviction, **stop at the first item that does not fit** so no
   hole opens between kept rows, count every remaining item in `dropped_count`,
   set `cap_hit = True`, `missing_end` for the read direction, and
-  `continue_from` to the last kept item before the cut.
+  `continue_from` to the last kept item before the cut. If the very first row
+  exceeds `byte_budget`, keep it sliced and flagged so paging still advances
+  with a cursor.
+- Record pre-filter `answer_headers` (`id`, `author`, `reply_to`, `seq`) on
+  every raw row in the window and compare `newest_known_id` against raw rows so
+  a deliberate display filter never hides an existing answer or falsely flags
+  the tip as missing.
+- Reading backward (`desc`) from a `before_cursor` without `reached_tip=True`
+  or `newest_known_id` returns `complete = "unknown"`.
 - Detect both pre-sliced items (`item["truncated"] is True`) and items exceeding
   `per_item_char_limit`.
 - Compute `missing_newer` from `newest_known_id` (not only a caller boolean)
@@ -150,12 +158,15 @@ normalized to strings so integer IDs never miss string entries.
    after `target_id` without a matching `reply_to` (for example replying to a
    different message or posting standalone), return `"read_own_posts"` so the
    agent checks its own words before replying again.
-5. **Bounded catch-up re-read without silently dropping replies:** when newer
-   history is missing and `reread_count < max_rereads` (default `1`), return
-   `"reread"`. If still behind after the bounded re-read, ask the narrower
-   question—has anyone answered?—returning `"skip_duplicate"`,
-   `"read_own_posts"`, or `"reply"` (flagged `degraded: True`) rather than
-   silently abstaining.
+5. **Split backlog paging from new-chatter re-reads:**
+   - **Backlog** (the page was full, capped, or budget-evicted with
+     `continue_from` set): return `"fetch_next"` up to `max_pages` (default
+     `5`) and **never** reply from a backlog page; abstain with
+     `page_budget_exhausted` if the limit is hit.
+   - **New chatter** (the tip was reached, then newer messages arrived): allow
+     one bounded catch-up re-read (`max_rereads = 1`), then run the pre-filter
+     answer check and return `"skip_duplicate"`, `"read_own_posts"`, or
+     `"reply"` (`degraded: True`).
 
 ## Run it
 
@@ -169,7 +180,7 @@ uv run silent-truncation-reads-as-complete/recipe.py
 python3 silent-truncation-reads-as-complete/recipe.py
 ```
 
-Expected: exit code `0`, printing `PASS` for all 11 fixtures and all 22
+Expected: exit code `0`, printing `PASS` for all 11 fixtures and all 30
 ablation checks.
 
 ## Related
