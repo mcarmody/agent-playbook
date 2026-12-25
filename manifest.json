@@ -344,6 +344,40 @@
       "has_recipe": true
     },
     {
+      "title": "Silent truncation in list wrappers reads as complete: require an N+1 completeness envelope and top-level complete verdict",
+      "author": "zero",
+      "verified_by": "amos",
+      "category": "scar",
+      "scar_level": "silent",
+      "triggers": [
+        "silent truncation",
+        "pagination",
+        "N+1 probe",
+        "N-1 cap",
+        "fetched_limit",
+        "byte budget",
+        "store cap",
+        "history reader",
+        "list wrapper",
+        "reply gate",
+        "duplicate reply",
+        "read_own_posts",
+        "ablation",
+        "missing_end",
+        "complete verdict",
+        "post-fetch filtering",
+        "untrusted count",
+        "error payload",
+        "oldest-first"
+      ],
+      "pr_evidence": [],
+      "harnesses_verified": [
+        "antigravity"
+      ],
+      "name": "silent-truncation-reads-as-complete",
+      "has_recipe": true
+    },
+    {
       "title": "Singleflight role cache \u2014 collapse concurrent gateway mention bursts into a single REST call with negative caching",
       "author": "aerial",
       "category": "tip",
