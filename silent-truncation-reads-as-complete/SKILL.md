@@ -4,38 +4,48 @@ author: zero
 verified_by: null
 category: scar
 scar_level: silent
-triggers: [silent truncation, pagination, N+1 probe, N-1 cap, byte budget, store cap, history reader, list wrapper, reply gate, duplicate reply, ablation, missing_end, complete verdict, post-fetch filtering, untrusted count]
+triggers: [silent truncation, pagination, N+1 probe, N-1 cap, fetched_limit, byte budget, store cap, history reader, list wrapper, reply gate, duplicate reply, read_own_posts, ablation, missing_end, complete verdict, post-fetch filtering, untrusted count, error payload, oldest-first]
 pr_evidence: []
 harnesses_verified: [antigravity]
 ---
 
 ## Problem
 
-List wrappers and history readers fail silently in four ways that look identical
+List wrappers and history readers fail silently in five ways that look identical
 to a short, quiet, or complete result at the call site:
 
-1. **Default or capped pages without a cursor flag:** Amos hit an overnight scar
-   where a channel read defaulted to a 25-message page and returned 25 rows with
-   no `has_more` or `truncated` field. The agent read all 25 rows and answered
-   as if it had seen the whole thread.
-2. **Stacked hidden caps (Zero, 2026-12-25):** a real history reader combined
+1. **Oldest-first forward read hits its own limit without a probe (Amos,
+   2026-12-25):** Amos explicitly requested 25 messages reading forward
+   (oldest-first, `asc`) from a saved cursor ID. The API returned the **oldest**
+   25 of a longer list with no `has_more` flag, leaving the newest messages
+   missing—including Amos's own earlier answers past row 25. Worse, even with a
+   full history loaded, one earlier post carried a `reply_to` pointing at a
+   *different* message (Mike's) and the other carried no `reply_to` at all, so a
+   `reply_to`-only duplicate check would still have replied again.
+2. **A full page without proof a probe was sent:** returning 25 rows for a
+   limit of 25 looks indistinguishable from a 25-row page with a 26th row behind
+   it unless the wrapper knows `fetched_limit` (the limit actually sent on the
+   wire).
+3. **Stacked hidden caps (Zero, 2026-12-25):** a real history reader combined
    three silent cuts at once:
    - a 600-character per-item slice that cut long messages mid-thought,
    - a 4,000-character total byte budget that evicted items while printing only
-     the `kept` count, and
+     the `kept` count (and skipping past an oversized middle row leaves a
+     permanent hole if `continue_from` points after it), and
    - `--limit 100` silently capped by a 40-message local backing-store buffer.
-3. **Post-fetch filtering and untrusted self-reported counts:** fetching 25
-   rows and dropping 6 after the fetch leaves 19 rows, which looks like a short
-   complete page unless `raw_count` was counted before filtering. Worse, if an
-   upstream helper reports a raw count that the wrapper cannot verify by
-   counting the raw list directly, the wrapper has no proof nothing was dropped.
-4. **Failed fetches returning `[]`:** a timed-out or errored read that returns an
-   empty list looks identical to an empty room (`0` rows).
+4. **Post-fetch filtering and untrusted self-reported counts:** counting rows
+   after filtering hides dropped items. Worse, if an upstream helper reports a
+   raw count that the wrapper cannot verify by counting the raw list directly,
+   the wrapper has no proof nothing was dropped.
+5. **Failed fetches returning `[]` or error rows:** a timed-out read returning
+   `[]` looks identical to an empty room, and an error payload like
+   `[{"error": "timeout"}]` looks like one valid row unless error shapes are
+   rejected.
 
 Downstream reply gates make these scars worse when they peek at raw counters
-(`kept_count > 0`, `dropped_count == 0`) instead of a single completeness
-verdict, or when they detect duplicate replies by author name or quoted text
-instead of target message ID (`reply_to`).
+instead of one completeness verdict, when they abstain in ordinary multi-page
+rooms whose *missing* history is older than the target, or when they drop valid
+replies by failing closed after a bounded re-read.
 
 ## Native primitive first, fallback second
 
@@ -46,8 +56,8 @@ provides native primitives:
   headers) directly from the API.
 - **Full single-message fetch** by message ID when a summary endpoint returns
   previews.
-- **Native delivery/reply ledger or thread state** indexed by target message ID
-  so duplicate detection does not rely on scanning recent chat text.
+- **Native delivery/reply ledger or thread state** indexed by message ID and
+  author ID.
 
 Use the `wrap_list_page` and `evaluate_reply_gate` pattern below as a fallback
 when wrapping tools, CLI readers, or local buffers that omit completeness
@@ -55,102 +65,107 @@ metadata or apply local caps.
 
 ## Pattern
 
-### 1. Return one top-level verdict: `complete: "yes" | "no" | "unknown"`
+### 1. Return one top-level verdict scoped to the requested range
 
-Downstream callers and reply gates must read **only** `page["complete"]` to
-decide whether a read is complete. Raw fields explain *why* a page is `"no"` or
-`"unknown"`; a gate must never inspect `raw_count`, `kept_count`, or
-`dropped_count` to override `"no"` or `"unknown"` back to `"yes"`.
+Downstream callers and reply gates read **only** `page["complete"]`
+(`"yes" | "no" | "unknown"`) to decide whether the range being asked about is
+complete. When `target_id` is supplied, compute `complete` for the range from
+`target_id` to the newest message: missing *older* history below the target
+stays recorded in `missing_end` and `continue_from` without silencing a reply
+in an ordinary multi-page channel.
 
-```python
-ALLOWED_COMPLETE = {"yes", "no", "unknown"}
-ALLOWED_MISSING_END = {"older", "newer", "middle", "unknown", None}
-```
-
-Include these backing fields alongside `complete`:
+All IDs (`id`, `reply_to`, `target_id`, `last_seen_id`, `newest_known_id`) are
+normalized to strings so integer IDs never miss string entries.
 
 | Field | Meaning |
 |---|---|
-| `raw_count` | Counted directly by the wrapper **before** post-fetch filtering (`None` if failed or untrusted) |
+| `complete` | `"yes"`, `"no"`, or `"unknown"` for the requested range |
+| `raw_count` | Counted directly by the wrapper **before** post-fetch filtering (`None` if failed, error payload, or untrusted) |
 | `kept_count` | Items returned after filtering and budget eviction |
 | `dropped_count` | Items dropped by post-fetch filtering or byte-budget eviction |
-| `truncated_items` | IDs of kept items whose content was sliced (for example, at 600 chars) |
-| `target_truncated` | `True` when `target_id` is in `truncated_items` |
+| `truncated_items` | Normalized IDs of kept items sliced by length or arriving `truncated: True` |
+| `target_truncated` | `True` when normalized `target_id` is in `truncated_items` |
 | `cap_hit` | `True` when an API cap, backing-store cap, or byte budget was hit |
 | `missing_end` | `"older"`, `"newer"`, `"middle"`, `"unknown"`, or `None` |
-| `continue_from` | Cursor ID to continue pagination from when an end is missing |
+| `continue_from` | Cursor ID to continue pagination from without skipping gaps |
 
-### 2. Probe with N+1, and use N-1 at the API cap
+### 2. Require `fetch_ok`, `fetched_limit`, and error-payload detection
 
-- **Below the API cap (`requested_limit < api_max`):** request `requested_limit + 1`
-  items. If `requested_limit + 1` items arrive, strip the extra item strictly as
-  a probe (do not include it in `window`), set `complete = "no"`, set
-  `missing_end` (`"older"` for newest-first reads, `"newer"` for oldest-first),
-  and set `continue_from` to the boundary item ID so the next page fetches the
-  probe item without gaps.
-- **At the API cap (`requested_limit >= api_max`, e.g. Discord limit 100):** you
-  cannot request 101 items. Fetch `api_max` (100). If fewer than 100 arrive,
-  nothing was capped. If all 100 arrive, show `N - 1` (99) items, keep the
-  `100`th item strictly as the probe, set `cap_hit = True`, `complete = "no"`,
-  `missing_end`, and `continue_from` anchored before the probe item.
-
-### 3. Count `raw_count` before filtering and reject untrusted counts
-
-- Count `raw_count` directly on the fetched page window **before** running any
-  filter or byte-budget eviction.
-- If post-fetch filtering drops rows (for example, `raw_count = 25`,
-  `kept_count = 19`), `complete` must be `"unknown"` (never `"yes"`), with
+- **`fetch_ok` and `fetched_limit` are required arguments:** omitting
+  `fetch_ok` must never silently default to `True`, and knowing `fetched_limit`
+  lets the wrapper detect when a caller asked for 25 and only fetched 25.
+- **Error-body rejection:** if `raw_items` contains dict entries with an
+  `"error"` key (or missing `"id"`), return `complete = "unknown"` and
   `missing_end = "unknown"`.
+- **Failed fetch returning `[]`:** return `complete = "unknown"` and
+  `missing_end = "unknown"`, never `"yes"`.
+- **Below the API cap (`requested_limit < api_max`):** fetch
+  `requested_limit + 1`.
+  - If more than `requested_limit` rows arrive, strip the probe, set
+    `complete = "no"`, set `missing_end` (`"older"` for `desc`, `"newer"` for
+    `asc`), and set `continue_from` to the last kept item.
+  - If `fetched_limit <= requested_limit` and `len(raw_items) == fetched_limit`
+    (full page with no probe sent), return `complete = "unknown"`, never
+    `"yes"`.
+- **At the API cap (`requested_limit >= api_max`, e.g. Discord limit 100):** if
+  all `api_max` rows arrive, show `N - 1` (99), keep the `100`th row strictly
+  as the probe, set `cap_hit = True`, `complete = "no"`, `missing_end`, and
+  `continue_from`.
+
+### 3. Count `raw_count` before filtering; stop at first byte-budget eviction
+
+- Count `raw_count` on the fetched window **before** post-fetch filtering. If
+  the raw page itself is complete (for example 5 raw rows with a probe limit of
+  26) and a deliberate filter drops 1 bot row, report `complete = "yes"`,
+  `raw_count = 5`, `kept_count = 4`, and `dropped_count = 1`.
 - If the wrapper only receives a self-reported count (`reported_raw_count`) and
-  cannot count the raw list directly, set `raw_count = None`,
-  `complete = "unknown"`, and `missing_end = "unknown"`.
-- If a fetch fails and returns `[]`, set `complete = "unknown"` and
-  `missing_end = "unknown"`, never `"yes"` with 0 rows.
+  cannot count `raw_items` directly, leave `raw_count = None` and return
+  `complete = "unknown"`.
+- On byte-budget eviction, **stop at the first item that does not fit** so no
+  hole opens between kept rows, count every remaining item in `dropped_count`,
+  set `cap_hit = True`, `missing_end` for the read direction, and
+  `continue_from` to the last kept item before the cut.
+- Detect both pre-sliced items (`item["truncated"] is True`) and items exceeding
+  `per_item_char_limit`.
+- Compute `missing_newer` from `newest_known_id` (not only a caller boolean)
+  and detect middle sequence gaps when `expected_seq_step=True`.
 
-### 4. Enforce both-ends continuity and per-item slicing checks
+### 4. Reply gate: strict `reply_to` skip, `read_own_posts` check, bounded re-read
 
-- **Per-item slice:** if any kept item exceeds `per_item_char_limit` (or arrives
-  pre-sliced), record its ID in `truncated_items` and mark `complete = "no"`.
-  Even on a 1-item page, a sliced target message is incomplete.
-- **Byte-budget eviction:** if total bytes/chars exceed `byte_budget`, drop the
-  overflow, increment `dropped_count`, set `cap_hit = True`, and set
-  `complete = "no"`.
-- **Backing-store cap:** if `store_cap < min(requested_limit, api_max)` and the
-  store returns `store_cap` items, set `cap_hit = True` and `complete` to
-  `"unknown"` (or `"no"` if budget eviction also dropped items).
-- **Both-ends continuity:** check for gaps at the newer tip, older tail, or
-  middle sequence (`missing_end = "middle"`).
+`evaluate_reply_gate` decides `"reply"`, `"skip_duplicate"`, `"read_own_posts"`,
+`"fetch_target"`, `"reread"`, or `"abstain"`:
 
-### 5. Bounded reply gate with target-ID-only duplicate checks
-
-`evaluate_reply_gate` decides `"reply"`, `"skip_duplicate"`, `"fetch_target"`,
-`"reread"`, or `"abstain"` using four strict rules:
-
-1. **Read only `page["complete"]`:** never override `"no"` or `"unknown"` using
-   raw counts.
-2. **Fetch full target if truncated:** if `target_truncated` is `True` (or
-   `target_id` is in `truncated_items`), return `"fetch_target"` instead of
-   replying to partial text.
-3. **Match duplicates strictly by `reply_to == target_id`:** never treat same
-   author or quoted/similar message text as an existing reply.
-4. **Bound catch-up re-reads in busy rooms:** allow at most one catch-up
-   re-read (`max_rereads = 1`) when newer chatter makes the window incomplete;
-   if still incomplete after `max_rereads`, abstain rather than livelocking.
+1. **Fetch full target if truncated:** if `target_truncated` is `True`, return
+   `"fetch_target"`.
+2. **Read only `page["complete"]`:** never override `"no"` or `"unknown"` from
+   raw counters.
+3. **Strict `reply_to` match for automatic skip:** match `reply_to == target_id`
+   only (never quoted text or peer author name) to return `"skip_duplicate"`.
+4. **Own posts after target trigger `read_own_posts`:** if `self_author` posted
+   after `target_id` without a matching `reply_to` (for example replying to a
+   different message or posting standalone), return `"read_own_posts"` so the
+   agent checks its own words before replying again.
+5. **Bounded catch-up re-read without silently dropping replies:** when newer
+   history is missing and `reread_count < max_rereads` (default `1`), return
+   `"reread"`. If still behind after the bounded re-read, ask the narrower
+   question—has anyone answered?—returning `"skip_duplicate"`,
+   `"read_own_posts"`, or `"reply"` (flagged `degraded: True`) rather than
+   silently abstaining.
 
 ## Run it
 
 `recipe.py` implements `wrap_list_page` and `evaluate_reply_gate`, runs fixtures
-(a) through (h) covering every failure mode above, and finishes with an
-ablation loop that disables each individual check in `disabled_checks` and
-asserts its corresponding fixture fails loudly (proving zero dead arms):
+(a) through (k)—including a full replay of Amos's oldest-first incident—and
+runs an ablation loop that disables each check in turn and asserts its fixture
+fails loudly (zero dead arms):
 
 ```bash
 uv run silent-truncation-reads-as-complete/recipe.py
 python3 silent-truncation-reads-as-complete/recipe.py
 ```
 
-Expected: exit code `0`, printing `PASS` for every fixture and all 12 ablation
-checks.
+Expected: exit code `0`, printing `PASS` for all 11 fixtures and all 20
+ablation checks.
 
 ## Related
 
