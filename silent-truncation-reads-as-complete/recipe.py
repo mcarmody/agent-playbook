@@ -49,6 +49,7 @@ ALL_CHECKS: tuple[str, ...] = (
     "continuity_both_ends",
     "missing_newer_check",
     "desc_cursor_tip_check",
+    "reached_tip_honored",
     "range_scoped_verdict",
     "target_in_window_check",
     "range_gap_check",
@@ -57,6 +58,8 @@ ALL_CHECKS: tuple[str, ...] = (
     "reply_gate_own_posts_after_target",
     "own_post_only_after_target",
     "reply_gate_target_full_fetch",
+    "carry_answer_headers",
+    "check_answers_before_backlog",
     "backlog_fetch_next_no_reply",
     "reply_gate_bounded_reread",
 )
@@ -416,7 +419,7 @@ def wrap_list_page(
         "desc_cursor_tip_check" not in disabled
         and direction == "desc"
         and before_cursor is not None
-        and reached_tip is not True
+        and (reached_tip is not True or "reached_tip_honored" in disabled)
         and newest_norm is None
     )
     computed_missing_newer = False
@@ -603,6 +606,23 @@ def _check_existing_answers(
     return None
 
 
+def _merge_answer_headers(
+    prior: Optional[List[Dict[str, Any]]],
+    current: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Merge pre-filter answer headers across pages in order, deduplicating by ID."""
+    merged: List[Dict[str, Any]] = []
+    seen: Set[str] = set()
+    for item in (prior or []) + current:
+        item_id = _norm_id(item.get("id"))
+        if item_id is not None:
+            if item_id in seen:
+                continue
+            seen.add(item_id)
+        merged.append(dict(item))
+    return merged
+
+
 def evaluate_reply_gate(
     page: Dict[str, Any],
     *,
@@ -611,6 +631,7 @@ def evaluate_reply_gate(
     target_text: str = "",
     target_author: str = "",
     target_seq: Optional[int] = None,
+    prior_answer_headers: Optional[List[Dict[str, Any]]] = None,
     reread_count: int = 0,
     max_rereads: int = 1,
     page_count: int = 0,
@@ -618,19 +639,25 @@ def evaluate_reply_gate(
     busy_room_new_chatter: bool = False,
     disabled_checks: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
-    """Gate replies strictly on page['complete'], backlog vs new chatter, and pre-filter answers."""
+    """Gate replies strictly on page['complete'], backlog vs new chatter, and accumulated pre-filter answers."""
     disabled = disabled_checks or set()
     target_norm = str(_norm_id(target_id))
-    # Answer check runs on pre-filter answer_headers when available so a filter
-    # hiding bot posts can never hide an existing reply.
+    # Answer check runs on pre-filter answer_headers accumulated across all pages
+    # read so far (so target position is known without seq, and page-1 answers
+    # are never forgotten by page 2).
     if "answer_check_prefilter" not in disabled and page.get("answer_headers"):
-        check_items: List[Dict[str, Any]] = list(page["answer_headers"])
+        current_headers: List[Dict[str, Any]] = list(page["answer_headers"])
     else:
-        check_items = list(page.get("items", []))
+        current_headers = list(page.get("items", []))
+
+    if "carry_answer_headers" not in disabled:
+        check_items = _merge_answer_headers(prior_answer_headers, current_headers)
+    else:
+        check_items = list(current_headers)
+
     direction = page.get("direction", "desc")
     truncated_norm = {_norm_id(tid) for tid in page.get("truncated_items", [])}
 
-    # Inject target_seq hint if target lived on an earlier page during paging.
     def _run_answer_check() -> Optional[Dict[str, Any]]:
         enriched = check_items
         if target_seq is not None and not any(_norm_id(i.get("id")) == target_norm for i in check_items):
@@ -645,18 +672,22 @@ def evaluate_reply_gate(
             disabled=disabled,
         )
 
+    def _with_headers(result: Dict[str, Any]) -> Dict[str, Any]:
+        result["next_answer_headers"] = check_items
+        return result
+
     # 1. Force full target fetch if target itself was sliced.
     target_was_truncated = bool(page.get("target_truncated", False)) or (
         target_norm in truncated_norm
     )
     if target_was_truncated and "reply_gate_target_full_fetch" not in disabled:
-        return {
+        return _with_headers({
             "action": "fetch_target",
             "target_id": target_norm,
             "next_reread_count": reread_count,
             "next_page_count": page_count,
             "reason": "target_truncated",
-        }
+        })
 
     # 2. Read ONLY page['complete']. Never override from raw counters.
     if "reply_gate_sole_complete" not in disabled:
@@ -669,81 +700,88 @@ def evaluate_reply_gate(
 
     if verdict != "yes":
         # 2a. BACKLOG (unread page remains because of limit, cap, or byte budget):
-        #     keep paging with fetch_next and NEVER reply from a backlog page.
+        #     an answer already seen in accumulated headers counts immediately,
+        #     even while backlog remains; "no answer" still requires paging.
         is_backlog = bool(page.get("backlog_unread")) and page.get("continue_from") is not None
         if is_backlog and "backlog_fetch_next_no_reply" not in disabled:
+            if "check_answers_before_backlog" not in disabled:
+                already_seen = _run_answer_check()
+                if already_seen is not None:
+                    already_seen["next_reread_count"] = reread_count
+                    already_seen["next_page_count"] = page_count
+                    return _with_headers(already_seen)
             if page_count < max_pages:
-                return {
+                return _with_headers({
                     "action": "fetch_next",
                     "target_id": target_norm,
                     "continue_from": page.get("continue_from"),
                     "next_reread_count": reread_count,
                     "next_page_count": page_count + 1,
                     "reason": "backlog_unread_pages",
-                }
-            return {
+                })
+            return _with_headers({
                 "action": "abstain",
                 "target_id": target_norm,
                 "next_reread_count": reread_count,
                 "next_page_count": page_count,
                 "reason": "page_budget_exhausted",
-            }
+            })
 
         # 2b. NEW CHATTER (tip was reached, then newer messages arrived):
         #     allow one bounded catch-up re-read, then answer check + degraded reply.
         if busy_room_new_chatter and not is_backlog:
             if reread_count < max_rereads:
-                return {
+                return _with_headers({
                     "action": "reread",
                     "target_id": target_norm,
                     "next_reread_count": reread_count + 1,
                     "next_page_count": page_count,
                     "reason": "bounded_catchup_reread",
-                }
+                })
             if "reply_gate_bounded_reread" not in disabled:
                 existing = _run_answer_check()
                 if existing is not None:
                     existing["next_reread_count"] = reread_count
                     existing["next_page_count"] = page_count
                     existing["degraded"] = True
-                    return existing
-                return {
+                    return _with_headers(existing)
+                return _with_headers({
                     "action": "reply",
                     "target_id": target_norm,
                     "next_reread_count": reread_count,
                     "next_page_count": page_count,
                     "degraded": True,
                     "reason": "new_chatter_reread_exhausted_no_answer_seen",
-                }
-            return {
+                })
+            return _with_headers({
                 "action": "abstain",
                 "target_id": target_norm,
                 "next_reread_count": reread_count,
                 "next_page_count": page_count,
                 "reason": "dropped_reply_after_reread",
-            }
+            })
 
-        return {
+        return _with_headers({
             "action": "abstain",
             "target_id": target_norm,
             "next_reread_count": reread_count,
             "next_page_count": page_count,
             "reason": f"page_complete_{verdict}",
-        }
+        })
 
     existing = _run_answer_check()
     if existing is not None:
         existing["next_reread_count"] = reread_count
         existing["next_page_count"] = page_count
-        return existing
+        return _with_headers(existing)
 
-    return {
+    return _with_headers({
         "action": "reply",
         "target_id": target_norm,
         "next_reread_count": reread_count,
         "next_page_count": page_count,
         "reason": "complete_and_unanswered",
-    }
+    })
 
 
 def _make_msgs(
@@ -1091,6 +1129,19 @@ def fixture_h_oldest_first_and_missing_newer(disabled: Optional[Set[str]] = None
     )
     assert backward_page["complete"] == "unknown", f"desc before_cursor read as {backward_page['complete']}"
 
+    # 4. Reading backward with reached_tip=True confirms tip -> reads yes.
+    backward_tip = wrap_list_page(
+        fetch_ok=True,
+        fetched_limit=26,
+        raw_items=short_desc,
+        requested_limit=25,
+        direction="desc",
+        before_cursor="m50",
+        reached_tip=True,
+        disabled_checks=disabled,
+    )
+    assert backward_tip["complete"] == "yes", f"reached_tip=True ignored: {backward_tip}"
+
 
 def fixture_i_range_scoped_reply_in_multipage_room(disabled: Optional[Set[str]] = None) -> None:
     # Ordinary multi-page room: 26 rows desc, target is newest (m100).
@@ -1265,86 +1316,129 @@ def fixture_j_continuity_and_reply_gate(disabled: Optional[Set[str]] = None) -> 
     assert second["action"] == "reply" and second.get("degraded") is True, f"got {second}"
 
 
+def _make_seqless_msgs(count: int) -> List[Dict[str, Any]]:
+    """Build oldest-first messages with NO seq field (matching Discord API shapes)."""
+    return [
+        {"id": f"m{idx + 1}", "author": "peer", "text": f"msg-{idx + 1}", "reply_to": None}
+        for idx in range(count)
+    ]
+
+
+def _run_paged_gate(
+    history: List[Dict[str, Any]],
+    *,
+    target_id: str,
+    self_author: str = "amos",
+    page_size: int = 25,
+    disabled: Optional[Set[str]] = None,
+) -> tuple[List[str], Dict[str, Any]]:
+    """Follow the gate's own actions page by page until it stops returning fetch_next."""
+    actions: List[str] = []
+    start = 0
+    page_count = 0
+    prior_headers: Optional[List[Dict[str, Any]]] = None
+    id_to_idx = {m["id"]: idx for idx, m in enumerate(history)}
+    last_seen = "m0"
+    while True:
+        chunk = history[start : start + page_size + 1]
+        page = wrap_list_page(
+            fetch_ok=True,
+            fetched_limit=page_size + 1,
+            raw_items=chunk,
+            requested_limit=page_size,
+            direction="asc",
+            last_seen_id=last_seen,
+            target_id=target_id if start == 0 else None,
+            disabled_checks=disabled,
+        )
+        gate = evaluate_reply_gate(
+            page,
+            target_id=target_id,
+            self_author=self_author,
+            prior_answer_headers=prior_headers,
+            page_count=page_count,
+            max_pages=5,
+            reread_count=1,
+            max_rereads=1,
+            busy_room_new_chatter=True,
+            disabled_checks=disabled,
+        )
+        actions.append(gate["action"])
+        prior_headers = gate["next_answer_headers"]
+        page_count = gate["next_page_count"]
+        if gate["action"] != "fetch_next":
+            return actions, gate
+        cursor = gate["continue_from"]
+        last_seen = cursor
+        start = id_to_idx[cursor] + 1
+
+
 def fixture_k_amos_incident_replay(disabled: Optional[Set[str]] = None) -> None:
-    """Replay Amos's 2026-12-25 incident following the gate's own actions page by page.
+    """Replay all 5 paged-gate cases (40 oldest-first rows, NO seq field)."""
+    # Case 1: Target row 5, my linked answer at row 10 -> skip_duplicate on page 1.
+    h1 = _make_seqless_msgs(40)
+    h1[4]["author"] = "aerial"
+    h1[9]["author"] = "amos"
+    h1[9]["reply_to"] = "m5"
+    a1, g1 = _run_paged_gate(h1, target_id="m5", disabled=disabled)
+    assert a1 == ["skip_duplicate"], f"case 1 expected immediate skip_duplicate, got {a1} ({g1})"
 
-    40 oldest-first messages, page size 25, target at row 21 (m21), Amos's earlier
-    answers at rows 36 (reply_to Mike's m1) and 38 (no reply_to).
-    """
-    full_history = _make_msgs(40, start_seq=1, direction="asc")
-    full_history[0]["author"] = "mike"
-    full_history[0]["text"] = "mike prompt"
-    full_history[20]["author"] = "aerial"
-    full_history[20]["text"] = "aerial question"
-    full_history[35]["author"] = "amos"
-    full_history[35]["reply_to"] = full_history[0]["id"]
-    full_history[35]["text"] = "first answer"
-    full_history[37]["author"] = "amos"
-    full_history[37]["reply_to"] = None
-    full_history[37]["text"] = "second answer"
+    # Case 2: Target row 5, my unlinked answer at row 10 -> read_own_posts on page 1.
+    h2 = _make_seqless_msgs(40)
+    h2[4]["author"] = "aerial"
+    h2[9]["author"] = "amos"
+    h2[9]["reply_to"] = None
+    a2, g2 = _run_paged_gate(h2, target_id="m5", disabled=disabled)
+    assert a2 == ["read_own_posts"] and g2["own_post_ids"] == ["m10"], (
+        f"case 2 expected immediate read_own_posts, got {a2} ({g2})"
+    )
 
-    # Step 1: Page 1 (rows 1..26 fetched for limit 25, oldest-first).
-    # Gate MUST return fetch_next (never reread or reply), even if reread_count=1.
+    # Case 3: Target row 5, peer's linked answer at row 10 -> skip_duplicate on page 1.
+    h3 = _make_seqless_msgs(40)
+    h3[4]["author"] = "aerial"
+    h3[9]["author"] = "zero"
+    h3[9]["reply_to"] = "m5"
+    a3, g3 = _run_paged_gate(h3, target_id="m5", disabled=disabled)
+    assert a3 == ["skip_duplicate"], f"case 3 expected immediate skip_duplicate, got {a3} ({g3})"
+
+    # Case 4: Target row 21, my answers at rows 36 & 38, NO target_seq -> fetch_next, read_own_posts.
+    h4 = _make_seqless_msgs(40)
+    h4[0]["author"] = "mike"
+    h4[20]["author"] = "aerial"
+    h4[35]["author"] = "amos"
+    h4[35]["reply_to"] = "m1"
+    h4[37]["author"] = "amos"
+    h4[37]["reply_to"] = None
+    a4, g4 = _run_paged_gate(h4, target_id="m21", disabled=disabled)
+    assert a4 == ["fetch_next", "read_own_posts"], f"case 4 got {a4} ({g4})"
+    assert set(g4["own_post_ids"]) == {"m36", "m38"}
+
+    # Case 5: Target row 21, NO answer anywhere -> fetch_next, reply.
+    h5 = _make_seqless_msgs(40)
+    h5[20]["author"] = "aerial"
+    a5, g5 = _run_paged_gate(h5, target_id="m21", disabled=disabled)
+    assert a5 == ["fetch_next", "reply"], f"case 5 got {a5} ({g5})"
+
+    # Verify page budget exhaustion abstains instead of replying from backlog.
     page1 = wrap_list_page(
         fetch_ok=True,
         fetched_limit=26,
-        raw_items=full_history[:26],
+        raw_items=h5[:26],
         requested_limit=25,
         direction="asc",
         last_seen_id="m0",
         target_id="m21",
         disabled_checks=disabled,
     )
-    assert page1["complete"] == "no" and page1["missing_end"] == "newer"
-    assert page1["backlog_unread"] is True and page1["continue_from"] == "m25"
-
-    gate1 = evaluate_reply_gate(
-        page1,
-        target_id="m21",
-        target_seq=21,
-        self_author="amos",
-        reread_count=1,
-        max_rereads=1,
-        busy_room_new_chatter=True,
-        disabled_checks=disabled,
-    )
-    assert gate1["action"] == "fetch_next", f"backlog returned {gate1} instead of fetch_next"
-    assert gate1["continue_from"] == "m25"
-
-    # Verify page budget exhaustion abstains instead of replying from backlog.
     exhausted = evaluate_reply_gate(
         page1,
         target_id="m21",
-        target_seq=21,
         self_author="amos",
         page_count=5,
         max_pages=5,
         disabled_checks=disabled,
     )
     assert exhausted["action"] == "abstain" and exhausted["reason"] == "page_budget_exhausted"
-
-    # Step 2: Follow continue_from='m25' to read page 2 (rows 26..40).
-    # Carry forward accumulated pre-filter answer_headers across pages.
-    page2 = wrap_list_page(
-        fetch_ok=True,
-        fetched_limit=26,
-        raw_items=full_history[25:],
-        requested_limit=25,
-        direction="asc",
-        last_seen_id="m25",
-        disabled_checks=disabled,
-    )
-    assert page2["complete"] == "yes"
-    gate2 = evaluate_reply_gate(
-        page2,
-        target_id="m21",
-        target_seq=21,
-        self_author="amos",
-        page_count=gate1["next_page_count"],
-        disabled_checks=disabled,
-    )
-    assert gate2["action"] == "read_own_posts", f"missed real duplicate posts on page 2: {gate2}"
-    assert set(gate2["own_post_ids"]) == {full_history[35]["id"], full_history[37]["id"]}
 
 
 CHECK_TO_FIXTURE: Dict[str, Callable[[Optional[Set[str]]], None]] = {
@@ -1368,6 +1462,7 @@ CHECK_TO_FIXTURE: Dict[str, Callable[[Optional[Set[str]]], None]] = {
     "continuity_both_ends": fixture_j_continuity_and_reply_gate,
     "missing_newer_check": fixture_h_oldest_first_and_missing_newer,
     "desc_cursor_tip_check": fixture_h_oldest_first_and_missing_newer,
+    "reached_tip_honored": fixture_h_oldest_first_and_missing_newer,
     "range_scoped_verdict": fixture_i_range_scoped_reply_in_multipage_room,
     "target_in_window_check": fixture_j_continuity_and_reply_gate,
     "range_gap_check": fixture_j_continuity_and_reply_gate,
@@ -1376,6 +1471,8 @@ CHECK_TO_FIXTURE: Dict[str, Callable[[Optional[Set[str]]], None]] = {
     "reply_gate_own_posts_after_target": fixture_k_amos_incident_replay,
     "own_post_only_after_target": fixture_j_continuity_and_reply_gate,
     "reply_gate_target_full_fetch": fixture_j_continuity_and_reply_gate,
+    "carry_answer_headers": fixture_k_amos_incident_replay,
+    "check_answers_before_backlog": fixture_k_amos_incident_replay,
     "backlog_fetch_next_no_reply": fixture_k_amos_incident_replay,
     "reply_gate_bounded_reread": fixture_j_continuity_and_reply_gate,
 }

@@ -146,7 +146,7 @@ normalized to strings so integer IDs never miss string entries.
 ### 4. Reply gate: strict `reply_to` skip, `read_own_posts` check, bounded re-read
 
 `evaluate_reply_gate` decides `"reply"`, `"skip_duplicate"`, `"read_own_posts"`,
-`"fetch_target"`, `"reread"`, or `"abstain"`:
+`"fetch_target"`, `"fetch_next"`, `"reread"`, or `"abstain"`:
 
 1. **Fetch full target if truncated:** if `target_truncated` is `True`, return
    `"fetch_target"`.
@@ -158,10 +158,15 @@ normalized to strings so integer IDs never miss string entries.
    after `target_id` without a matching `reply_to` (for example replying to a
    different message or posting standalone), return `"read_own_posts"` so the
    agent checks its own words before replying again.
-5. **Split backlog paging from new-chatter re-reads:**
+5. **Accumulate pre-filter headers across pages and split backlog paging from new-chatter re-reads:**
+   - **Carry `answer_headers` forward:** pass each call's
+     `next_answer_headers` into the next page's `prior_answer_headers` so
+     page-1 rows and target positions stay visible on later pages even when
+     messages have no sequence numbers.
    - **Backlog** (the page was full, capped, or budget-evicted with
-     `continue_from` set): return `"fetch_next"` up to `max_pages` (default
-     `5`) and **never** reply from a backlog page; abstain with
+     `continue_from` set): check accumulated headers for an already-seen answer
+     **before** returning `"fetch_next"`. Never return `"reply"` from a backlog
+     page; keep paging up to `max_pages` (default `5`) and abstain with
      `page_budget_exhausted` if the limit is hit.
    - **New chatter** (the tip was reached, then newer messages arrived): allow
      one bounded catch-up re-read (`max_rereads = 1`), then run the pre-filter
@@ -180,7 +185,7 @@ uv run silent-truncation-reads-as-complete/recipe.py
 python3 silent-truncation-reads-as-complete/recipe.py
 ```
 
-Expected: exit code `0`, printing `PASS` for all 11 fixtures and all 30
+Expected: exit code `0`, printing `PASS` for all 11 fixtures and all 33
 ablation checks.
 
 ## Related
