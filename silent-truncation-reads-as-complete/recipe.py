@@ -32,10 +32,12 @@ ALL_CHECKS: tuple[str, ...] = (
     "failed_fetch",
     "error_payload_body",
     "untrusted_counts",
+    "reported_count_mismatch",
     "no_probe_full_page",
     "n_plus_one_probe",
     "asc_missing_end_direction",
     "store_cap",
+    "store_cap_blocks_probe",
     "post_fetch_filter",
     "per_item_slice",
     "pre_truncated_item",
@@ -198,6 +200,25 @@ def wrap_list_page(
                         "reasons": ["error_payload_row"],
                     }
         source_items = [_normalize_item(item) for item in raw_items]
+        if (
+            "reported_count_mismatch" not in disabled
+            and reported_raw_count is not None
+            and reported_raw_count != len(source_items)
+        ):
+            return {
+                "complete": "unknown",
+                "items": source_items,
+                "direction": direction,
+                "raw_count": None,
+                "kept_count": len(source_items),
+                "dropped_count": 0,
+                "truncated_items": [],
+                "target_truncated": False,
+                "cap_hit": False,
+                "missing_end": "unknown",
+                "continue_from": None,
+                "reasons": ["reported_count_mismatch"],
+            }
         raw_count = None  # Computed directly on the window before filtering.
 
     reasons: List[str] = []
@@ -255,9 +276,13 @@ def wrap_list_page(
     if raw_items is not None:
         raw_count = len(window)
 
-    # 4. Backing-store cap silently below min(requested_limit, api_max).
+    # 4. Backing-store cap silently below min(max(requested_limit, fetched_limit), api_max).
+    #    Comparing against fetched_limit catches store_cap == requested_limit blocking the N+1 probe.
     store_cap_hit = False
-    effective_request = min(requested_limit, api_max)
+    if "store_cap_blocks_probe" not in disabled:
+        effective_request = min(max(requested_limit, fetched_limit), api_max)
+    else:
+        effective_request = min(requested_limit, api_max)
     if (
         "store_cap" not in disabled
         and store_cap is not None
@@ -757,7 +782,21 @@ def fixture_d_store_cap_and_byte_budget_no_hole(disabled: Optional[Set[str]] = N
     assert cap_only["cap_hit"] is True
     assert cap_only["complete"] == "unknown", f"store cap read as {cap_only['complete']}"
 
-    # Subcase 2: Middle row oversized [m100(small), m99(huge), m98(small)].
+    # Subcase 2: Store cap equal to requested_limit silently swallows the N+1 probe.
+    msgs_25 = _make_msgs(25, text_len=20, start_seq=125)
+    cap_probe = wrap_list_page(
+        fetch_ok=True,
+        fetched_limit=26,
+        raw_items=msgs_25,
+        requested_limit=25,
+        api_max=100,
+        store_cap=25,
+        disabled_checks=disabled,
+    )
+    assert cap_probe["cap_hit"] is True, f"store_cap=25 with fetched_limit=26 missed cap_hit: {cap_probe}"
+    assert cap_probe["complete"] == "unknown", f"store_cap blocking N+1 probe read as {cap_probe['complete']}"
+
+    # Subcase 3: Middle row oversized [m100(small), m99(huge), m98(small)].
     # Must STOP at m99 (no hole) and set continue_from='m100'.
     hole_msgs = [
         {"id": "m100", "seq": 100, "author": "amos", "text": "a" * 50},
@@ -801,6 +840,7 @@ def fixture_e_post_fetch_filter(disabled: Optional[Set[str]] = None) -> None:
 
 
 def fixture_f_untrusted_self_reported_counts(disabled: Optional[Set[str]] = None) -> None:
+    # 1. Missing raw_items (only self-reported count available).
     page = wrap_list_page(
         fetch_ok=True,
         fetched_limit=26,
@@ -812,6 +852,18 @@ def fixture_f_untrusted_self_reported_counts(disabled: Optional[Set[str]] = None
     )
     assert page["raw_count"] is None
     assert page["complete"] == "unknown"
+
+    # 2. Disagreement between reported_raw_count and observed raw_items.
+    mismatch = wrap_list_page(
+        fetch_ok=True,
+        fetched_limit=26,
+        raw_items=_make_msgs(10),
+        reported_raw_count=500,
+        requested_limit=25,
+        disabled_checks=disabled,
+    )
+    assert mismatch["raw_count"] is None, f"mismatch kept raw_count: {mismatch}"
+    assert mismatch["complete"] == "unknown", f"reported_raw_count mismatch read as {mismatch['complete']}"
 
 
 def fixture_g_failed_fetch_and_error_payload(disabled: Optional[Set[str]] = None) -> None:
@@ -965,15 +1017,16 @@ def fixture_j_continuity_and_reply_gate(disabled: Optional[Set[str]] = None) -> 
         == "fetch_target"
     )
 
-    # 6. Bounded catch-up re-read: reread once, then reply if unanswered (do not abstain).
-    newer_missing = {
-        "complete": "no",
-        "direction": "asc",
-        "items": [{"id": "m1", "seq": 1, "author": "aerial", "text": "Question", "reply_to": None}],
-        "truncated_items": [],
-        "target_truncated": False,
-        "missing_end": "newer",
-    }
+    # 6. Bounded catch-up re-read: real wrap_list_page asc N+1 hit -> reread once -> degraded reply.
+    newer_missing = wrap_list_page(
+        fetch_ok=True,
+        fetched_limit=26,
+        raw_items=_make_msgs(26, start_seq=1, direction="asc"),
+        requested_limit=25,
+        direction="asc",
+        target_id="m1",
+    )
+    assert newer_missing["complete"] == "no" and newer_missing["missing_end"] == "newer"
     first = evaluate_reply_gate(
         newer_missing,
         target_id="m1",
@@ -1052,10 +1105,12 @@ CHECK_TO_FIXTURE: Dict[str, Callable[[Optional[Set[str]]], None]] = {
     "failed_fetch": fixture_g_failed_fetch_and_error_payload,
     "error_payload_body": fixture_g_failed_fetch_and_error_payload,
     "untrusted_counts": fixture_f_untrusted_self_reported_counts,
+    "reported_count_mismatch": fixture_f_untrusted_self_reported_counts,
     "no_probe_full_page": fixture_b_n_plus_one_and_unprobed_full_page,
     "n_plus_one_probe": fixture_b_n_plus_one_and_unprobed_full_page,
     "asc_missing_end_direction": fixture_h_oldest_first_and_missing_newer,
     "store_cap": fixture_d_store_cap_and_byte_budget_no_hole,
+    "store_cap_blocks_probe": fixture_d_store_cap_and_byte_budget_no_hole,
     "post_fetch_filter": fixture_e_post_fetch_filter,
     "per_item_slice": fixture_c_per_item_slice_and_int_ids,
     "pre_truncated_item": fixture_c_per_item_slice_and_int_ids,

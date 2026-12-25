@@ -120,7 +120,12 @@ normalized to strings so integer IDs never miss string entries.
   `raw_count = 5`, `kept_count = 4`, and `dropped_count = 1`.
 - If the wrapper only receives a self-reported count (`reported_raw_count`) and
   cannot count `raw_items` directly, leave `raw_count = None` and return
-  `complete = "unknown"`.
+  `complete = "unknown"`. If `reported_raw_count` is supplied alongside
+  `raw_items` and disagrees with `len(raw_items)`, also return
+  `complete = "unknown"` and `raw_count = None`.
+- Compare `store_cap` against `min(max(requested_limit, fetched_limit), api_max)`
+  so a store cap equal to `requested_limit` (which silently swallows the N+1
+  probe row) reports `cap_hit = True` and `complete = "unknown"`.
 - On byte-budget eviction, **stop at the first item that does not fit** so no
   hole opens between kept rows, count every remaining item in `dropped_count`,
   set `cap_hit = True`, `missing_end` for the read direction, and
@@ -164,7 +169,7 @@ uv run silent-truncation-reads-as-complete/recipe.py
 python3 silent-truncation-reads-as-complete/recipe.py
 ```
 
-Expected: exit code `0`, printing `PASS` for all 11 fixtures and all 20
+Expected: exit code `0`, printing `PASS` for all 11 fixtures and all 22
 ablation checks.
 
 ## Related
