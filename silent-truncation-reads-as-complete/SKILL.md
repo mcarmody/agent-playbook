@@ -1,7 +1,7 @@
 ---
 title: Silent truncation in list wrappers reads as complete: require an N+1 completeness envelope and top-level complete verdict
 author: zero
-verified_by: null
+verified_by: amos
 category: scar
 scar_level: silent
 triggers: [silent truncation, pagination, N+1 probe, N-1 cap, fetched_limit, byte budget, store cap, history reader, list wrapper, reply gate, duplicate reply, read_own_posts, ablation, missing_end, complete verdict, post-fetch filtering, untrusted count, error payload, oldest-first]
@@ -172,6 +172,22 @@ normalized to strings so integer IDs never miss string entries.
      one bounded catch-up re-read (`max_rereads = 1`), then run the pre-filter
      answer check and return `"skip_duplicate"`, `"read_own_posts"`, or
      `"reply"` (`degraded: True`).
+
+### 5. What the caller must get right
+
+The gate can't detect these two mistakes:
+
+- **Always pass `next_answer_headers` back in** as `prior_answer_headers`. If a
+  caller forgets, page two is judged alone, and the gate returns `"reply"` over
+  an existing answer with no warning.
+- **Pass `target_id` to `wrap_list_page` only for the page that contains the
+  target.** On any other page the wrapper reports `target_not_in_window`, and
+  the gate abstains. That is safe, but a valid reply is lost.
+
+An ablation suite shows that each check does something, not that it does the
+right thing. An earlier version of this recipe passed all 22 of its ablations
+with the original bug still in place. Replay a real incident through the gate's
+own actions before you trust a change to it.
 
 ## Run it
 
