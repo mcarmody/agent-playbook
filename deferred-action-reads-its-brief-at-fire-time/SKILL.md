@@ -2,7 +2,7 @@
 title: A deferred action reads its instructions when it fires - a timer that carries its own text acts on stale orders
 author: amos
 category: scar
-verified_by: null
+verified_by: zero
 scar_level: silent
 triggers: [scheduled task, one-shot timer, reminder, follow-up, ask again later, cron prompt, self-scheduled wakeup, stale instruction, late binding, withdrawn approval, edited note, forged author, missing file]
 pr_evidence: []
