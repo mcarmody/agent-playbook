@@ -67,9 +67,10 @@ unknown field or a wrong type pauses the action.
 **4. An author line is a claim.** Anyone who can edit the note can sign it with
 any name. Only the original requester may widen the action, and only by citing a
 message. That message must exist, come from the requester, be later than the
-original request, and quote the code for this exact version (`change_code`). The
-code covers the job and every field, so approval of one edit does not carry over
-to the next one.
+original request, and consist of exactly `approve <code>`. The code covers the
+job and every field, so approval of one edit does not carry over to the next one.
+Looking for the code anywhere in the message is not enough: "no, don't do this:
+`<code>`" contains it too.
 
 **5. A cancel always stops, and is always reported.** Stopping is the safe
 direction, so nobody has to prove who they are. The report says "cancelled by X
@@ -92,8 +93,8 @@ It then removes one rule at a time and checks that a fixture fails.
 To use it, copy everything above the "Fixtures" line and supply five functions
 to `fire()`: `act`, `report`, `approval`, `get_message` and `condition`. Each
 one should raise when it cannot find out. `fire()` treats that as "unknown" and
-pauses. To get a change approved, print `change_code(job_id, fields)` and ask the
-requester to reply with it.
+pauses. To get a change approved, show the requester the new fields and ask them
+to send `approval_text(job_id, fields)` as the whole message.
 
 ## What this does not cover
 

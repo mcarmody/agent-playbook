@@ -48,6 +48,11 @@ def change_code(job_id, fields):
     return hashlib.sha256(blob.encode()).hexdigest()[:16]
 
 
+def approval_text(job_id, fields):
+    """The whole message that the requester must send. Nothing else counts."""
+    return f"approve {change_code(job_id, fields)}"
+
+
 def widened(old, new):
     """Names of the fields that let the action do more than was asked."""
     out = []
@@ -79,7 +84,7 @@ def requester_asked(timer, fields, edits, get_message):
     return bool(msg
                 and msg["author"] == timer["requester"]
                 and msg["at"] > timer["requested_at"]
-                and change_code(timer["id"], fields) in msg["text"].split())
+                and msg["text"].strip() == approval_text(timer["id"], fields))
 
 
 def decide(timer, note_path, approval, get_message, condition):
@@ -266,7 +271,7 @@ def f_requester_widens():
     new = {"recipients": ["ann", "bo", "di"]}
     code = change_code("job-7", {**ASKED, **new})
     signed = [{"by": "ann", "at": "5", "why": "add di", "cites": "m9"}]
-    good = {"author": "ann", "at": 5, "text": f"yes, add di: {code}"}
+    good = {"author": "ann", "at": 5, "text": f"approve {code}"}
     ran(trial(new, signed, messages={"m9": good}), "message m9", **new)
 
 
@@ -274,7 +279,7 @@ def f_forged_author_pauses():
     new = {"recipients": ["ann", "bo", "di"]}
     code = change_code("job-7", {**ASKED, **new})
     signed = [{"by": "ann", "at": "5", "why": "add di", "cites": "m9"}]
-    good = {"author": "ann", "at": 5, "text": f"yes, add di: {code}"}
+    good = {"author": "ann", "at": 5, "text": f"approve {code}"}
     other_job = change_code("job-8", {**ASKED, **new})
     uncited = [{"by": "ann", "at": "5", "why": "add di"}]
     paused(trial(new, uncited, messages={"m9": good}), "widens")
@@ -283,7 +288,11 @@ def f_forged_author_pauses():
                 {"m9": {**good, "at": 2}},                   # before the request
                 {"m9": {**good, "at": 3}},                   # the request itself
                 {"m9": {**good, "text": "thanks, see you"}},  # about something else
-                {"m9": {**good, "text": f"ok {other_job}"}}):  # a different job
+                {"m9": {**good, "text": f"approve {other_job}"}},  # a different job
+                {"m9": {**good, "text": f"no, don't do this: {code}"}},
+                {"m9": {**good, "text": f"do not approve {code}"}},
+                {"m9": {**good, "text": f"approve {code} but not di"}},
+                {"m9": {**good, "text": code}}):
         paused(trial(new, signed, messages=bad), "widens")
     paused(trial(new, signed, messages="down"), "TimeoutError")
     # Approval of one version does not carry over to the next edit.
@@ -348,7 +357,11 @@ ABLATIONS = [
     ("cited author checked", 'and msg["author"] == timer["requester"]', ''),
     ("cited time checked", 'and msg["at"] > timer["requested_at"]', ''),
     ("time is strictly later", 'msg["at"] > timer', 'msg["at"] >= timer'),
-    ("message asks for this change", 'and change_code(timer["id"], fields) in msg["text"].split()', ''),
+    ("message asks for this change", 'and msg["text"].strip() == approval_text(timer["id"], fields)', ''),
+    ("the code alone is not a yes", 'msg["text"].strip() == approval_text(timer["id"], fields)',
+     'change_code(timer["id"], fields) in msg["text"].split()'),
+    ("a yes inside a sentence is not a yes", 'msg["text"].strip() == approval_text(timer["id"], fields)',
+     'approval_text(timer["id"], fields) in msg["text"]'),
     ("code is bound to the job", 'json.dumps([job_id, fields]', 'json.dumps([fields]'),
     ("requester exception exists", 'if not requester_asked(timer, fields, edits, get_message):', 'if True:'),
     ("baseline is not in the note", 'original = timer["fields"] ', 'original = note.get("original", timer["fields"]) '),
