@@ -12,8 +12,10 @@ fires one timer in a temp directory, then each ablation removes one rule and
 must make at least one fixture fail. Nothing is really sent.
 """
 
+import fcntl  # POSIX only; on Windows use msvcrt.locking
 import hashlib
 import json
+import os
 import pathlib
 import sys
 import tempfile
@@ -80,7 +82,9 @@ def last_editor(edits):
 def requester_asked(timer, fields, edits, get_message):
     """True only if a real, later message from the requester asks for this version."""
     msg_id = edits[-1].get("cites")
-    msg = get_message(msg_id) if msg_id else None
+    if not isinstance(msg_id, str) or not msg_id.strip():
+        return False
+    msg = get_message(msg_id)
     return bool(msg
                 and msg["author"] == timer["requester"]
                 and msg["at"] > timer["requested_at"]
@@ -108,8 +112,11 @@ def decide(timer, note_path, approval, get_message, condition):
     if fields["status"] != "armed":
         raise Pause(f"unknown status {fields['status']!r}")
 
-    if approval(timer["id"]) != "granted":
+    state = approval(timer["id"])
+    if state == "withdrawn":
         return "withdrawn", "the approval was withdrawn after the timer was set", None
+    if state != "granted":
+        raise Pause(f"the approval state is unknown: {state!r}")
 
     detail = "as first asked"
     original = timer["fields"]              # saved with the timer, never in the note
@@ -129,31 +136,60 @@ def decide(timer, note_path, approval, get_message, condition):
 
 
 def fire(timer_path, act, report, approval, get_message, condition):
-    """Run one due timer. Returns an exit code.
+    """Run one due timer.
+
+    -> 0 ran or stopped on purpose, 1 paused (a person must look),
+       2 another run holds this timer and will report on it.
 
     report(text) must reach a channel that a person reads, and must raise if it
     could not deliver. The timer record is deleted only after report() returns.
     """
     timer_path = pathlib.Path(timer_path)
-    job = timer_path.name
+    job, record, began = timer_path.name, None, False
     try:
-        timer = json.loads(timer_path.read_text())
-        job = timer["id"]
-        if timer.get("started"):
-            raise Pause("an earlier run stopped part way; it may already have acted")
-        outcome, detail, fields = decide(
-            timer, timer["note"], approval, get_message, condition)
-        if fields is not None:
-            timer["started"] = True         # a crash now can never act twice
-            timer_path.write_text(json.dumps(timer))
-            act(fields)                     # the checked copy, not a second read
-    except Pause as e:
-        outcome, detail = "paused", str(e)
-    except Exception as e:                  # a failed lookup is "unknown", not "yes"
-        outcome, detail = "paused", f"check or action failed: {type(e).__name__}: {e}"
-    report(f"{job}: {outcome}: {detail}")
-    timer_path.unlink(missing_ok=True)
-    return 1 if outcome == "paused" else 0
+        try:
+            record = open(timer_path, "r+")
+        except FileNotFoundError:
+            report(f"{job}: paused: the timer record is missing; another run may have finished it")
+            return 1
+        try:
+            # Held until this run ends. The system drops it if the run crashes.
+            fcntl.flock(record, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 2
+        if not timer_path.exists():
+            return 2                        # finished between our open and our lock
+        try:
+            try:
+                timer = json.loads(record.read())
+            except ValueError:
+                raise Pause("the timer record is damaged; it may already have acted")
+            job = timer["id"]
+            if timer.get("started"):
+                raise Pause("an earlier run stopped part way; it may already have acted")
+            outcome, detail, fields = decide(
+                timer, timer["note"], approval, get_message, condition)
+            if fields is not None:
+                record.seek(0)
+                json.dump({**timer, "started": True}, record)
+                record.truncate()
+                record.flush()
+                os.fsync(record.fileno())
+                began = True
+                act(fields)                 # the checked copy, not a second read
+        except Pause as e:
+            outcome, detail = "paused", str(e)
+        except Exception as e:              # a failed lookup is "unknown", not "yes"
+            outcome, detail = "paused", f"a check failed before acting: {type(e).__name__}: {e}"
+            if began:
+                detail = (f"the action began and then failed: {type(e).__name__}: {e}. "
+                          "It may already have acted; look before sending again")
+        report(f"{job}: {outcome}: {detail}")
+        timer_path.unlink(missing_ok=True)
+        return 1 if outcome == "paused" else 0
+    finally:
+        if record:
+            record.close()
 
 
 # ---------------------------------------------------------------- Fixtures
@@ -165,9 +201,10 @@ _ABSENT = object()
 
 
 def trial(change=None, edits=None, note=_ABSENT, messages=None, approval="granted",
-          true_conditions=(), report_fails=False, act_fails=False, timer_extra=None):
+          true_conditions=(), report_fails=False, act_fails=False, timer_extra=None,
+          overlap=None):
     """Fire one timer. -> (exit code or exception name, acts, reports, record kept)"""
-    acts, reports = [], []
+    acts, reports, inner = [], [], []
     fields = {**ASKED, **(change or {})}
     if edits is None:
         edits = [{"by": "cy", "at": "5", "why": "plans changed"}] if change else []
@@ -180,6 +217,7 @@ def trial(change=None, edits=None, note=_ABSENT, messages=None, approval="grante
     def act(f):
         assert json.loads(t.read_text()).get("started"), "acted before marking the record"
         acts.append(f)
+        second_run("act")
         if act_fails:
             raise ConnectionError("send failed")
 
@@ -199,12 +237,23 @@ def trial(change=None, edits=None, note=_ABSENT, messages=None, approval="grante
             n.write_text(json.dumps({"fields": fields, "edits": edits}))
         elif note is not None:
             n.write_text(note)
-        t.write_text(json.dumps({"id": "job-7", "note": str(n), "requester": "ann",
+        t.write_text(json.dumps(indent=4, obj={"id": "job-7", "note": str(n), "requester": "ann",
                                  "requested_at": 3, "fields": ASKED, **(timer_extra or {})}))
+
+        def second_run(where):
+            if overlap == where and not inner:
+                inner.append(None)
+                inner[0] = fire(t, act, report, get_approval, get_message, condition)
+
+        def get_approval(_id):
+            second_run("approval")
+            return approval
+
         try:
-            code = fire(t, act, report, lambda _id: approval, get_message, condition)
+            code = fire(t, act, report, get_approval, get_message, condition)
         except ConnectionError as e:
             code = type(e).__name__
+        assert inner in ([], [2]), f"the second run returned {inner}"
         return code, acts, reports, t.exists()
 
 
@@ -283,6 +332,9 @@ def f_forged_author_pauses():
     other_job = change_code("job-8", {**ASKED, **new})
     uncited = [{"by": "ann", "at": "5", "why": "add di"}]
     paused(trial(new, uncited, messages={"m9": good}), "widens")
+    for blank in (" ", ["m9"], 9):
+        paused(trial(new, [{**signed[0], "cites": blank}],
+                     messages={" ": good, 9: good}), "widens")
     for bad in ({},                                          # no such message
                 {"m9": {**good, "author": "cy"}},            # wrong person
                 {"m9": {**good, "at": 2}},                   # before the request
@@ -318,6 +370,8 @@ def f_cancel():
 
 def f_withdrawn_approval():
     quiet_stop(trial(approval="withdrawn"), "withdrawn")
+    for unclear in (None, "", "unknown", "error", "granted ", True):
+        paused(trial(approval=unclear), "approval state is unknown")
 
 
 def f_cancel_condition():
@@ -325,10 +379,32 @@ def f_cancel_condition():
     paused(trial({"cancel_if": ["already answered", "moon is full"]}), "KeyError")
 
 
+def f_overlapping_runs():
+    # A retry and a sweep fire the same timer. The second starts inside the first.
+    ran(trial(overlap="approval"), "as first asked")
+    ran(trial(overlap="act"), "as first asked")
+    with tempfile.TemporaryDirectory() as d:
+        said = []
+        assert fire(pathlib.Path(d, "gone.timer"), None, said.append, None, None, None) == 1
+        assert "record is missing" in said[0], said
+
+
+def f_damaged_record():
+    with tempfile.TemporaryDirectory() as d:
+        t, said = pathlib.Path(d, "job-7.timer"), []
+        t.write_text('{"id": "job-7", "sta')
+        assert fire(t, None, said.append, None, None, None) == 1
+        assert "may already have acted" in said[0] and not t.exists(), said
+
+
 def f_never_acts_twice():
     paused(trial(timer_extra={"started": True}), "may already have acted")
     code, acts, reports, _ = trial(act_fails=True)
     assert code == 1 and len(acts) == 1 and "send failed" in reports[0], reports
+    assert "may already have acted" in reports[0], reports
+    _, acts, reports, _ = trial(messages="down", true_conditions=(),
+                                change={"cancel_if": ["already answered", "moon is full"]})
+    assert not acts and "before acting" in reports[0], reports
     code, acts, _, kept = trial(report_fails=True)
     assert len(acts) == 1 and kept, "record must survive a lost report"
 
@@ -339,8 +415,8 @@ FIXTURES = [f for n, f in sorted(globals().items()) if n.startswith("f_")]
 ABLATIONS = [
     ("missing note pauses", 'raise Pause("the note is missing")',
      'return "ran", "", timer["fields"]'),
-    ("report before delete", '    report(f"{job}: {outcome}: {detail}")\n    timer_path.unlink(missing_ok=True)',
-     '    timer_path.unlink(missing_ok=True)\n    report(f"{job}: {outcome}: {detail}")'),
+    ("report before delete", '        report(f"{job}: {outcome}: {detail}")\n        timer_path.unlink(missing_ok=True)',
+     '        timer_path.unlink(missing_ok=True)\n        report(f"{job}: {outcome}: {detail}")'),
     ("recipients are a subset", 'set(new["recipients"]) <= set(old["recipients"])',
      'len(new["recipients"]) <= len(old["recipients"])'),
     ("conditions compare inverted", 'set(new["cancel_if"]) >= set(old["cancel_if"])',
@@ -367,9 +443,15 @@ ABLATIONS = [
     ("baseline is not in the note", 'original = timer["fields"] ', 'original = note.get("original", timer["fields"]) '),
     ("cancel always stops", '.get("status") == "cancelled":', '.get("status") == "never":'),
     ("cancel author is a claim", 'f"cancelled by {who} (claimed, not verified)', 'f"cancelled by {who}'),
-    ("approval rechecked", 'if approval(timer["id"]) != "granted":', 'if False:'),
+    ("withdrawal stops quietly", 'if state == "withdrawn":', 'if False:'),
+    ("unknown approval pauses", 'if state != "granted":', 'if False:'),
+    ("damaged record may have acted", 'the timer record is damaged; it may already have acted', 'damaged'),
+    ("no old bytes left after the marker", 'record.truncate()', 'pass'),
+    ("one run at a time", 'fcntl.flock(record, fcntl.LOCK_EX | fcntl.LOCK_NB)', 'pass'),
+    ("a late failure says it may have acted", '            if began:', '            if False:'),
+    ("blank citation is no citation", 'if not isinstance(msg_id, str) or not msg_id.strip():', 'if not msg_id:'),
     ("conditions rechecked", 'if condition(name):', 'if False:'),
-    ("started marker written first", 'timer_path.write_text(json.dumps(timer))', 'pass'),
+    ("started marker written first", 'json.dump({**timer, "started": True}, record)', 'pass'),
     ("started marker read", 'if timer.get("started"):', 'if False:'),
 ]
 

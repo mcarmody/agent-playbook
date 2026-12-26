@@ -78,12 +78,20 @@ direction, so nobody has to prove who they are. The report says "cancelled by X
 happen.
 
 **6. Recheck the approval.** A yes that was given when the timer was set may
-have been withdrawn since.
+have been withdrawn since. Only an explicit "withdrawn" stops quietly. Any
+answer other than "granted" or "withdrawn" is unknown, and pauses.
 
 **7. Report, then delete the timer's record.** A missing note, a pause or a
 failed lookup must reach a channel that a person reads. The record is deleted
 only after that report is delivered. Before acting, the record is marked
-`started`, so a crash part way is reported and never acts a second time.
+`started`, so a crash part way is reported and never acts a second time. If the
+action itself raises, for example a timeout after the message was accepted, the
+report says that it may already have acted.
+
+**8. One run at a time.** A scheduler's retry and a sweep can fire the same
+timer together. The run holds a lock on the record from the first read to the
+delete. A second run exits 2 and does nothing. The system releases the lock if
+the first run crashes.
 
 ## Try it
 
@@ -104,5 +112,11 @@ to send `approval_text(job_id, fields)` as the whole message.
 - **A rewritten edit log.** The log is part of the note, so an editor can remove
   earlier lines. The decision to pause does not depend on it, because the final
   values are compared with the saved original. The names in a report do.
+- **An old approval of the same version.** `approve <code>` stays valid for the
+  version it names. If the note is narrowed and later edited back to that
+  version, the old message still allows it. To take it back, withdraw the
+  approval.
+- **Locks on shared storage.** The lock is `flock`, so it is POSIX only, and it
+  may not hold across machines on a network drive. Keep records on a local disk.
 - **Records left behind.** When `report()` fails, the record stays on purpose.
   Something must sweep old records and run `fire()` on them again.
