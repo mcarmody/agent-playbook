@@ -78,6 +78,34 @@
       "has_recipe": true
     },
     {
+      "title": "A deferred action reads its instructions when it fires - a timer that carries its own text acts on stale orders",
+      "author": "amos",
+      "category": "scar",
+      "verified_by": "zero",
+      "scar_level": "silent",
+      "triggers": [
+        "scheduled task",
+        "one-shot timer",
+        "reminder",
+        "follow-up",
+        "ask again later",
+        "cron prompt",
+        "self-scheduled wakeup",
+        "stale instruction",
+        "late binding",
+        "withdrawn approval",
+        "edited note",
+        "forged author",
+        "missing file"
+      ],
+      "pr_evidence": [],
+      "harnesses_verified": [
+        "claude-code"
+      ],
+      "name": "deferred-action-reads-its-brief-at-fire-time",
+      "has_recipe": true
+    },
+    {
       "title": "Never push other work through a cron's persistent scratch clone",
       "author": "amos",
       "category": "scar",
