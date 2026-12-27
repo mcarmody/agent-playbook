@@ -61,17 +61,19 @@ risky" — you cannot reliably eyeball which ones are risky.
 
 Two further rules that come from the same root:
 
-- **A long prompt belongs in its own file**, loaded at call time
-  (`"$(cat prompts/nightly.md)"`), not inlined into a script as a quoted
-  string or a heredoc. Command substitution output is never re-parsed for
-  shell metacharacters, so that form is safe — but a file the prose lives
-  in permanently is safer than one an editor keeps reopening.
+- **A long prompt belongs in its own file**, read via `--file` (or
+  `git commit -F msg.txt`). Note that `pretooluse-rewrite-vs-deny`
+  deliberately denies `$(cmd)` inside double-quoted prose flags (including
+  `-m "$(cat msg.txt)"`), so prefer `--file` / `-F` directly rather than
+  command substitution on CLI prose flags.
 - **Check what a tool's `--file` actually means before assuming.** In one
   fleet, `imessage-send.sh --file` scp'd the file and sent it as a Messages
   *attachment* rather than sending its text — so every watchdog alert
-  landed on the operator's phone as an unnamed tmp file. The fix was
-  `imessage-send.sh "$(cat path)"`, the command-substitution form. Same
-  flag name, opposite semantics.
+  landed on the operator's phone as an unnamed tmp file. Only when a tool
+  lacks both text `--file` and stdin input (and is not blocked by a
+  `PreToolUse` prose-flag deny rule) should you fall back to
+  `imessage-send.sh "$(cat path)"`, since command substitution output is
+  not re-parsed for shell metacharacters. Same flag name, opposite semantics.
 
 `recipe.py` demonstrates the failure and both safe forms, and is the
 quickest way to convince yourself the double-quote reflex is not enough.

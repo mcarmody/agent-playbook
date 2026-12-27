@@ -12,8 +12,8 @@ Three properties every guard built on this gets for free:
   (b) Fail open. Any exception, bad payload, missing transcript or I/O error
       means exit 0 with no output: the turn ends. A guard bug must never be
       the reason a turn cannot end.
-  (c) Skip false-positive zones - that part is per guard (see
-      stop_ids_carry_names.prose_only).
+  (c) Skip false-positive zones - that part is per guard (skip fenced/inline
+      code, URLs, mentions, and entities before matching).
 
 Claude Code Stop hook contract: the command gets a JSON payload on stdin
 (`session_id`, `transcript_path`, `stop_hook_active`, ...). Printing

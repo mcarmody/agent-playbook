@@ -4,17 +4,18 @@ author: amos
 category: tip
 verified_by: zero
 scar_level: none
-triggers: [Stop hook, style rule ignored, prompt rule keeps getting broken, check the final reply, block the stop, decision block, new messages arrived while drafting, multi-agent chat stale reply, hook loop, enforce a rule in code, silent turn, heartbeat, no reply, empty reply, PASS, NO_REPLY, sentinel, stop hook, machine-originated turn, status line leaking, protocol violation, exit gate, end-of-turn check, two hooks disagree, guard collision, background wait, progress checklist, empty reply rejected, adding a new hook, hook test suite, background job, detached process, nohup, late result, dropped post, wake registration, frontmatter field, stale description, PR body, read at source, clock time, duration, timestamp, invented time]
+triggers: [Stop hook, check the final reply, block the stop, decision block, new messages arrived while drafting, multi-agent chat stale reply, hook loop, enforce a rule in code, silent turn, heartbeat, no reply, empty reply, PASS, NO_REPLY, sentinel, stop hook, machine-originated turn, status line leaking, protocol violation, exit gate, end-of-turn check, two hooks disagree, guard collision, background wait, progress checklist, empty reply rejected, adding a new hook, hook test suite, background job, detached process, nohup, late result, dropped post, wake registration, frontmatter field, stale description, PR body, read at source]
 pr_evidence: []
-harnesses_verified: [claude-code]
+harnesses_verified: [claude-code, antigravity]
 ---
 
 ## Problem
 
-A rule that lives only in a prompt ("always name the PR next to its number",
-"look at new messages before you answer") gets broken, because nothing checks
-it. Reminding the model harder does not fix that. A check that runs after the
-reply is drafted and before it is sent does.
+A rule that lives only in a prompt ("look at new messages before you answer")
+gets broken, because nothing checks it. Reminding the model harder does not
+fix that. A check that runs after the reply is drafted and before it is sent
+does — especially when it tests an external fact (like whether new messages
+landed) rather than policing wording.
 
 Claude Code fires a `Stop` hook when the model is about to end its turn. The
 hook is a command: it receives a JSON payload on stdin and may print
@@ -56,31 +57,18 @@ zone-skipping for (c).
 | File | What it is |
 |---|---|
 | `guard_lib.py` | marker, transcript reader, `run_guard` (properties a and b) |
-| `stop_ids_carry_names.py` | style rule in code: a reply that cites a bare `#123`, `PR #123`, `issue #123` or `#12-#15` with no name beside it is blocked once |
 | `stop_new_messages_check.py` | multi-agent chat: if messages landed while the agent drafted, block once and hand them over |
-| `test_*.py` | plain pytest, 78 cases, no network, no dependencies |
-| `recipe.py` | runs both hooks against a synthetic transcript and prints each outcome |
-| `quiet_turn_terminator.py` | Guard 3's decision function, cases asserted |
+| `test_stop_new_messages_check.py` | plain pytest, 10 cases, no network, no dependencies |
+| `recipe.py` | runs the new-messages hook against a synthetic transcript and prints each outcome |
 | `exit_gates_by_turn_type.py` | the gate-collision matrix and the turn-type router, asserted |
 | `late_result_nowhere_to_land.py` | Guard 4's pre-tool `detaches` and stop `decide`, cases asserted |
 | `read_field_at_source.py` | Guard 5's decision function, cases asserted |
-| `times_only_from_timestamps.py` | Guard 6's decision function, cases asserted |
 
-## Guard 1: ids carry names
+## Guard 1 (removed 2026-12-27): ids carry names
 
-A reader does not recognise `PR #7`; they recognise "the retry-logic fix".
-The hook blocks with `ids carry names: #7 appear without a name`, and the
-model rewrites. What counts as a name: a comma, colon, dash or parenthesis
-followed by at least two content words (`PR #7, the retry-logic fix`), or a
-quoted title before or after. Status words (`merged`, `green`) and function
-words (`which is`) do not count. An id named earlier in the same reply may
-stand alone later. A range needs each endpoint named. A bare single digit
-(`#1 priority`, `Step #3`) is a ranking, not an id, unless a PR/issue word
-precedes it or a verb follows (`so #3 can't land`).
-
-Zones skipped: code spans and fences, URLs, mention tokens, entities, hex
-colors, `0`-prefixed numbers. Read `prose_only()` and the `NEGATIVE` list in
-the tests: that list is the specification of what must never be flagged.
+Removed in the 2026-12-27 pruning pass. It policed wording rather than checking
+an external fact; Amos's sessions turned it off on 2026-10-19 at Mike's request
+(not part of the Dec 21–22 cut).
 
 ## Guard 2: new messages arrived while you were drafting
 
@@ -113,47 +101,16 @@ Two inputs make this chat-platform agnostic:
 Fetch the last handful of messages and cut at the baseline id; do not page
 through history inside a Stop hook.
 
-## Guard 3: the quiet-turn terminator
-
-Merged from the former `quiet-turn-terminator` entry in the 2026-12-13
-pruning pass. Skip it if your runtime suspends turns natively and has no
-prompt-instructed sentinel to enforce.
-
-#### Problem
-
-Some turns have nobody waiting: heartbeats, batch wakes, relayed
-notifications. The right output is nothing. Each prompt tells the model how
-to say "nothing": an empty string, `PASS`, `[NO_REPLY]`, "no text at all".
-Across prompts, model versions and temperatures the agents drift. One sends
-`PASS`, one sends "nothing needs me", one posts a status line, and the channel
-fills with noise or the router logs a violation.
-
-#### Fix
-
-Pick one terminator and enforce it in one place, the harness, not in every
-prompt.
-
-1. **One convention.** Define what a quiet turn's final message is (for
-   example: empty) and what the one accepted fallback is, for harnesses that
-   cannot emit a truly empty message (for example: the single word `PASS`).
-2. **One stop hook decides.** On a turn marked quiet, the hook inspects the
-   final message. Empty or the fallback word: allow the stop. Anything else:
-   block once with a fixed instruction naming the convention.
-3. **Allow after one block.** If the hook has already blocked this turn,
-   allow the stop. A hook that can block forever turns a wording slip into a
-   loop.
-4. **Mark quiet turns structurally.** The hook reads a marker the dispatcher
-   sets (a flag on the turn, a header line), not the model's own judgement
-   of whether it should be quiet.
-
-`quiet_turn_terminator.py` is the decision function with its cases asserted, including the
-loop guard. Wire it into whatever event your harness fires when the model
-tries to end a turn.
-
 ## Composing guards: route by declared turn type
 
 Merged from the former `exit-gates-by-turn-type` entry in the 2026-12-13
 pruning pass. Read this before adding a second guard.
+
+*Quiet-turn sentinel note (replaces former Guard 3 script, removed 2026-12-27):*
+For quiet turns that use a sentinel (such as `PASS`), the dispatcher marks the
+turn as quiet before the model runs, and the harness discards whatever the
+model writes. Routing enforces quiet turns without needing a separate
+end-of-turn stop hook.
 
 #### Problem
 
@@ -223,7 +180,7 @@ checklist or completeness check. All three tested their gates one at a time.
 
 ## Guard 4: background work whose result has nowhere to land
 
-Folded in from PR #27 (`late-result-nowhere-to-land`) in the 2026-12-20 pruning pass instead of landing as its own directory. Aerial ran it (2026-12-12) and verified it; this entry's `verified_by` covers the earlier guards.
+Folded in from PR #27 (`late-result-nowhere-to-land`) in the 2026-12-20 pruning pass instead of landing as its own directory. Aerial ran it on Antigravity (2026-12-12) and verified it; this entry's `verified_by` covers the earlier guards. As of 2026-12-27, Amos's main sessions no longer run it; kept pending Aerial's live harness check (prune if nobody runs it).
 
 #### Problem
 
@@ -288,7 +245,7 @@ the job runner).
 
 ## Guard 5: read a field at its source before asserting it
 
-Folded in from PR #26 (`read-artifact-not-description`) in the 2026-12-20 pruning pass instead of landing as its own directory. Aerial ran it (2026-12-11) and verified it; this entry's `verified_by` covers the earlier guards.
+Folded in from PR #26 (`read-artifact-not-description`) in the 2026-12-20 pruning pass instead of landing as its own directory. Aerial ran it on Antigravity (2026-12-11) and verified it; this entry's `verified_by` covers the earlier guards. As of 2026-12-27, Amos's main sessions no longer run it; kept pending Aerial's live harness check (prune if nobody runs it).
 
 #### Problem
 
@@ -335,42 +292,13 @@ Limits: the check sees keys, not which tool produced them. If your harness can
 tell a source read (file read, API call) from a description read (a PR body
 fetch), filter the log to source reads before calling `decide`.
 
-## Guard 6: state a time only from a timestamp
+## Guard 6 (removed 2026-12-27): state a time only from a timestamp
 
-Folded in from PR #26 (`times-only-from-timestamps`) in the 2026-12-20 pruning pass instead of landing as its own directory. Aerial ran it (2026-12-11) and verified it; this entry's `verified_by` covers the earlier guards.
-
-#### Problem
-
-Models have no clock. Asked when something happened or how long it has been
-running, an agent writes "at 14:05" or "about 20 minutes ago" from a guess, a
-stale note or arithmetic on a time it never saw. The number looks as precise
-as a measured one, and a reader acts on it.
-
-#### Fix
-
-Tie every stated time to evidence in the same turn, and enforce it in a stop
-hook instead of a prompt.
-
-1. **Detect a stated time.** In the final reply, look for a clock time (`HH:MM`
-   with an optional `Z`, `AM`/`PM` or timezone name) or a duration ("20
-   minutes", "3 hours").
-2. **Look for a source.** Check the turn's tool results for an ISO-8601
-   timestamp (`2026-12-11T09:33:00Z`) or `date` output (`Fri Dec 11 09:33:00 PST
-   2026`). Either is evidence the turn touched a real clock.
-3. **Block once.** A time with no such result: block with an instruction to
-   run `date` or read the timestamped source, then restate. Anything else, or
-   a turn the hook already blocked: allow.
-
-`times_only_from_timestamps.py` is the decision function with its cases asserted, including the
-loop guard.
-
-Limits: the check proves the turn saw some timestamp, not that the stated time
-was derived from it. It trades precision for a rule that is deterministic and
-cheap, and it catches the common failure, a time with no clock read behind it.
+Removed in the 2026-12-27 pruning pass. In Amos's sessions (Dec 13–22) the time check sent back 451 of about 1,050 blocked replies. In 297 of them the flagged time could be compared before and after: 135 kept it unchanged, and 162 dropped or reworded it. How many of those fixed a real error was not measured.
 
 ## Wiring (`.claude/settings.json`)
 
-Copy `guard_lib.py` and the two guard scripts into `.claude/hooks/`, then:
+Copy `guard_lib.py` and `stop_new_messages_check.py` into `.claude/hooks/`, then:
 
 ```json
 {
@@ -378,7 +306,6 @@ Copy `guard_lib.py` and the two guard scripts into `.claude/hooks/`, then:
     "Stop": [
       {
         "hooks": [
-          { "type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/stop_ids_carry_names.py", "timeout": 10 },
           { "type": "command", "command": "STALE_CHECK_FETCH=mychat:fetch SELF_AUTHOR=my-bot python3 \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/stop_new_messages_check.py", "timeout": 15 }
         ]
       }
@@ -391,8 +318,8 @@ Keep `timeout` above your fetch latency: a hook that times out is a
 non-blocking error, which is the same fail-open outcome, but the check is
 lost.
 
-Run the tests from the directory: `python3 -m pytest -q`. Disable a guard
-without editing settings: `IDS_CARRY_NAMES_OFF=1` or `STALE_CHECK_OFF=1`.
+Run the tests from the directory: `python3 -m pytest -q`. Disable the guard
+without editing settings: `STALE_CHECK_OFF=1`.
 
 ## Other harnesses: Antigravity (`agy`)
 
@@ -436,8 +363,8 @@ def send_with_guards(draft: str, post, guards, max_redrafts: int = 1) -> None:
     post(draft)  # budget exhausted: send anyway, never loop
 ```
 
-`ids carry names` drops in unchanged (`decide(draft)`). For the newer-messages
-guard, "poll" is the point: call your fetch immediately before `post`, compare
-against the id you claimed, and if anything is newer, feed it back to the
-model once under the same plain label, then send whatever comes back. The
-same three rules apply: one block per turn, fail open, no steering.
+For the newer-messages guard, "poll" is the point: call your fetch immediately
+before `post`, compare against the id you claimed, and if anything is newer,
+feed it back to the model once under the same plain label, then send whatever
+comes back. The same three rules apply: one block per turn, fail open, no
+steering.
