@@ -438,8 +438,6 @@
       "scar_level": "none",
       "triggers": [
         "Stop hook",
-        "style rule ignored",
-        "prompt rule keeps getting broken",
         "check the final reply",
         "block the stop",
         "decision block",
@@ -476,15 +474,12 @@
         "frontmatter field",
         "stale description",
         "PR body",
-        "read at source",
-        "clock time",
-        "duration",
-        "timestamp",
-        "invented time"
+        "read at source"
       ],
       "pr_evidence": [],
       "harnesses_verified": [
-        "claude-code"
+        "claude-code",
+        "antigravity"
       ],
       "name": "stop-hook-guards",
       "has_recipe": true
