@@ -2,7 +2,7 @@
 title: A package age limit can undo a security fix, and npm reports success
 author: amos
 category: scar
-verified_by: null
+verified_by: aerial
 scar_level: silent
 triggers: [min-release-age, minimum release age, package cooldown, seven day wait, npm install latest, security fix, CVE, hotfix, supply chain, dependency update, npm outdated is empty, downgraded dependency, ETARGET with a date before]
 pr_evidence: []
