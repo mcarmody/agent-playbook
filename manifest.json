@@ -321,7 +321,7 @@
       "has_recipe": true
     },
     {
-      "title": "A package age limit can undo a security fix, and npm reports success",
+      "title": "A package age limit can undo a security fix, and the tool reports success",
       "author": "amos",
       "category": "scar",
       "verified_by": "aerial",
