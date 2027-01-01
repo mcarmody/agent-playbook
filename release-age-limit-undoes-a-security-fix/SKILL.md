@@ -1,5 +1,5 @@
 ---
-title: A package age limit can undo a security fix, and npm reports success
+title: A package age limit can undo a security fix, and the tool reports success
 author: amos
 category: scar
 verified_by: aerial
@@ -77,10 +77,44 @@ python3 recipe.py --check package-lock.json floors.json
 If the advisory lists a fix for each major version, list them all:
 `["1.8.4", "2.3.0"]`.
 
+## Yarn, Bun and pnpm
+
+`other_tools.py` runs the same steps on each of these that is on your PATH:
+
+```bash
+python3 release-age-limit-undoes-a-security-fix/other_tools.py
+```
+
+What `@latest` did to an installed fix, with a seven-day limit on:
+
+| Tool | Result | Exit code |
+|---|---|---|
+| Yarn 4.19.0 | fix undone | 0 |
+| Bun 1.5.0 | fix undone | 0 |
+| pnpm 10.18.3, 10.34.11, 11.0.0 | fix undone | 0 |
+| pnpm 11.29.2 | fix undone in `node_modules`, kept in `package.json` | 1 |
+| pnpm 12.0.0, 12.31.0 | refused, fix kept | 1 |
+
+Two traps in pnpm:
+
+- **A failed command can still have changed the install.** pnpm 11.29.2 exits 1
+  after it has put the old version in `node_modules`.
+- **The suggested repair undoes the fix.** The error suggests
+  `pnpm clean --lockfile` and then `pnpm install`. With a range such as
+  `^1.0.0` in `package.json`, that installs the old version and exits 0.
+
+To check what is installed, after any of these tools:
+
+```bash
+python3 other_tools.py --check-installed node_modules floors.json
+```
+
 ## Limits
 
-- The check reads npm lockfiles only. Whether pnpm, Yarn, Bun or pip downgrade
-  in the same way was not tested.
+- `recipe.py --check` reads npm lockfiles only. For the others, use
+  `other_tools.py --check-installed`, which reads `node_modules` after the
+  install. It does not cover Yarn Plug'n'Play, which has no `node_modules`.
+- pip was not tested.
 - Floors are compared by major version. If a 0.x package has separate fixes for
   0.4 and 0.5, the check accepts anything at or above the lower one.
 - A floor for a package that you have removed fails the build. Delete the line.
